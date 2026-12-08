@@ -103,6 +103,60 @@ describe('emitter edge cases', () => {
     expect(entry.inputs.strength).toBe(0.5);
   });
 
+  it('skips a widget-converted-to-input slot so later widgets stay aligned', async () => {
+    // Regression: the reworked WAS `Text Find and Replace` declares `text`
+    // as a plain multiline STRING widget (no `forceInput`). Templates wire
+    // `text` as an input socket ("Convert widget to input"), so ComfyUI drops
+    // its slot from widgets_values. The emitter must NOT consume a slot for
+    // the link-bound `text`, or `find`/`replace` shift by one — the replace
+    // string lands in `find` and ComfyUI's regex compile throws
+    // "bad character range Y-%".
+    seedObjectInfoCache({
+      'Text Find and Replace': {
+        input: {
+          required: {
+            text: ['STRING', { multiline: true, default: '' }],
+            find: ['STRING', { multiline: true, default: '' }],
+            replace: ['STRING', { multiline: true, default: '' }],
+          },
+          optional: {
+            find_2: ['STRING', { default: '' }],
+            replace_2: ['STRING', { default: '' }],
+          },
+        },
+      },
+      PrimitiveStringMultiline: {
+        input: { required: { value: ['STRING', { multiline: true }] } },
+        output: ['STRING'],
+      },
+    });
+    const wf = {
+      nodes: [
+        {
+          id: 10,
+          type: 'PrimitiveStringMultiline',
+          widgets_values: ['t2i_flux_dev'],
+          inputs: [],
+          outputs: [{ name: 'STRING', type: 'STRING', links: [1], slot_index: 0 }],
+        },
+        {
+          id: 1,
+          type: 'Text Find and Replace',
+          // Only find + replace survive in widgets_values — `text` is a link.
+          widgets_values: ['^([^_]+)_([a-zA-Z]+).*$', '[time(%Y-%m-%d)]/\\1/\\2'],
+          inputs: [{ name: 'text', type: 'STRING', link: 1 }],
+        },
+      ],
+      links: [[1, 10, 0, 1, 0, 'STRING']],
+    };
+    const out = await workflowToApiPrompt(wf, {});
+    const entry = (out as Record<string, { inputs: Record<string, unknown> }>)['1'];
+    expect(entry.inputs.find).toBe('^([^_]+)_([a-zA-Z]+).*$');
+    expect(entry.inputs.replace).toBe('[time(%Y-%m-%d)]/\\1/\\2');
+    // `text` stays a wire reference, never consumes the first widget value.
+    expect(Array.isArray(entry.inputs.text)).toBe(true);
+  });
+
   it('backfills a missing widget from its schema default', async () => {
     seedObjectInfoCache({
       DefaultedNode: {

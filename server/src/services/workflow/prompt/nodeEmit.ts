@@ -312,6 +312,34 @@ function buildNodeInputs(
 
   // Phase 2 — positional widget walk via the V3-aware consumer.
   const widgets = getApiWidgetSpecs(objectInfo, node.type);
+  // A widget-typed input (STRING/INT/COMBO/...) may be wired as a socket on
+  // THIS node instance. Two serializations exist and must be told apart by
+  // whether the input still occupies a `widgets_values[]` slot:
+  //
+  //   1. "Convert widget to input" (modern ComfyUI): the input entry keeps a
+  //      `widget: {name}` marker and ComfyUI RETAINS its widgets_values slot.
+  //      The positional walk must still CONSUME that slot (consumeWidget keeps
+  //      the Phase-1 wire value and discards the stored literal) so later
+  //      widgets stay aligned. e.g. EmptyLTXVLatentVideo width/height/length.
+  //   2. A socket with NO `widget` marker — a `forceInput`-style input, or a
+  //      widget wired as an input before the node pack changed its signature.
+  //      ComfyUI DROPS its widgets_values slot. getApiWidgetSpecs still lists
+  //      it (objectInfo marks it a widget), so we must SKIP it WITHOUT
+  //      advancing the cursor, or every later widget reads one slot early.
+  //      (Repro: the reworked WAS `Text Find and Replace` turned `text` from a
+  //      forceInput socket into a plain STRING widget; the template still wires
+  //      `text` as a markerless socket, so `find`/`replace` shifted by one —
+  //      the replace string `[time(%Y-%m-%d)]/\1/\2` landed in `find` and the
+  //      regex compile threw "bad character range Y-%".)
+  //
+  // Case-2 discriminator: Phase 1 RESOLVED the input (its name is a key in
+  // `inputs`) AND the input entry carries no `widget` marker. Note we require
+  // resolution, not merely `link != null`: subgraph Primitive nodes carry a
+  // dangling `value` link that never resolves yet keeps its widgets_values
+  // slot, so those stay consumable.
+  const slotlessSockets = new Set(
+    node.inputs.filter(i => i.widget == null && i.name in inputs).map(i => i.name),
+  );
   // widgets_values is usually an array but rgthree / power-lora-loader
   // style custom nodes serialise it as a dict. Preserve whichever shape
   // we got — `readWidgetValue` inside consumeWidget handles both.
@@ -321,6 +349,9 @@ function buildNodeInputs(
     : (rawWv && typeof rawWv === 'object' ? rawWv as Record<string, unknown> : []);
   let wvIdx = 0;
   for (const widget of widgets) {
+    // Markerless resolved socket: no slot in widgets_values, skip without
+    // advancing the positional cursor.
+    if (slotlessSockets.has(widget.name)) continue;
     wvIdx += consumeWidget(widget, wv, wvIdx, inputs, node.overrides);
   }
   return inputs;
