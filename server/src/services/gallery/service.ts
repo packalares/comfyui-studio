@@ -194,7 +194,12 @@ export async function onNodeExecuted(
   }
   const looksLikeFiles = (v: unknown): boolean => {
     if (!Array.isArray(v)) return false;
-    return v.some((f) => f && typeof f === 'object' && typeof (f as { filename?: unknown }).filename === 'string');
+    return v.some((f) => {
+      if (!f || typeof f !== 'object') return false;
+      // Standard { filename } output, or WAS "Image Save" { items: [...] }.
+      return typeof (f as { filename?: unknown }).filename === 'string'
+        || Array.isArray((f as { items?: unknown }).items);
+    });
   };
   const hasOutputFiles = Object.values(output).some(looksLikeFiles);
   if (!hasOutputFiles) return 0;
